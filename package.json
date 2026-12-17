@@ -1,0 +1,41 @@
+{
+  "name": "dsh-session-status",
+  "version": "1.0.0",
+  "description": "Live session status summary and filters for DeepSeek Harness.",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RolandXMR/dsh-session-status.git"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-session-panel",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}
