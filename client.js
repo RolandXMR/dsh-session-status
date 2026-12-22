@@ -16,6 +16,10 @@ window.__ModuleLoader__.load({
       unread: 'M2 5h12v8H2zM2 5l6 4 6-4',
       fail: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 4.5v4m0 2.5h.01',
       idle: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM6.5 6v4m3-4v4',
+      chevron: 'm4.5 6.5 3.5 3.5 3.5-3.5',
+      folderClosed: 'M2 5.2c0-.66.54-1.2 1.2-1.2h2.6l1.2 1.5h4.8c.66 0 1.2.54 1.2 1.2v4.1c0 .66-.54 1.2-1.2 1.2H3.2A1.2 1.2 0 0 1 2 10.8V5.2Z',
+      folderOpen: 'M2 6.2v-1c0-.66.54-1.2 1.2-1.2h2.6l1.2 1.5h4.6c.6 0 1.1.44 1.18 1.03M2 6.2h10.85c.73 0 1.26.7 1.08 1.4l-.75 3.1a1.2 1.2 0 0 1-1.17.9H3.2A1.2 1.2 0 0 1 2 10.4V6.2Z',
+      arrow: 'm6 4.5 3.5 3.5-3.5 3.5',
     }
     const messages = {
       en: {
@@ -23,14 +27,16 @@ window.__ModuleLoader__.load({
         sidebar: 'Session status', backToWorkspaces: 'Back to workspace list',
         unread: 'Unread', fail: 'Failed', idle: 'Idle', filter: 'Filter by status',
         loading: 'Loading sessions…', empty: 'No sessions in this view.',
-        more: 'Show more sessions', less: 'Show fewer sessions',
+        more: 'Show more sessions', less: 'Show fewer sessions', ungrouped: 'Ungrouped',
+        showMore: 'Show {count} more sessions',
       },
       zh: {
         title: 'Status', all: '全部', running: '进行中', pending: '待处理',
         sidebar: '会话状态', backToWorkspaces: '返回工作区列表',
         unread: '未读', fail: '失败', idle: '空闲', filter: '按状态筛选',
         loading: '正在加载会话…', empty: '此视图暂无会话。',
-        more: '显示更多会话', less: '收起会话列表',
+        more: '显示更多会话', less: '收起会话列表', ungrouped: '未分组',
+        showMore: '显示另外 {count} 个会话',
       },
     }
 
@@ -41,12 +47,24 @@ window.__ModuleLoader__.load({
         gap: 8px;
         min-width: 0;
       }
-      .dss [data-kind="running"] { --dss-tone: #3478e5; }
-      .dss [data-kind="pending"] { --dss-tone: #d5a000; }
-      .dss [data-kind="unread"] { --dss-tone: #25985e; }
-      .dss [data-kind="fail"] { --dss-tone: #e24d56; }
-      .dss [data-kind="idle"] { --dss-tone: #687481; }
-      .dss [data-kind="all"], .dss-sidebar-toggle[data-kind="all"] { --dss-tone: #008290; }
+      .dss [data-kind="running"] { --dss-tone: #3080ff; }
+      .dss [data-kind="pending"] { --dss-tone: #f59e0b; }
+      .dss [data-kind="unread"] { --dss-tone: #00b785; }
+      .dss [data-kind="fail"] { --dss-tone: #ed505d; }
+      .dss [data-kind="idle"] { --dss-tone: #8390a4; }
+      .dss [data-kind="all"], .dss-sidebar-toggle[data-kind="all"] { --dss-tone: #7960ed; }
+      .dss {
+        --dss-wash: 8%;
+        --dss-hover: 13%;
+        --dss-selected: 19%;
+        --dss-edge: 38%;
+      }
+      [data-ds-dark-theme] .dss {
+        --dss-wash: 14%;
+        --dss-hover: 20%;
+        --dss-selected: 26%;
+        --dss-edge: 54%;
+      }
       .dss button { font: inherit; cursor: pointer; }
       .dss button:focus-visible {
         outline: 2px solid var(--dsw-alias-brand-primary);
@@ -65,9 +83,9 @@ window.__ModuleLoader__.load({
         min-width: 0;
         min-height: 30px;
         padding: 3px 4px;
-        border: 1px solid color-mix(in srgb, var(--dss-tone) 50%, transparent);
+        border: 1px solid color-mix(in srgb, var(--dss-tone) var(--dss-edge), transparent);
         border-radius: 8px;
-        background: color-mix(in srgb, var(--dss-tone) 13%, transparent);
+        background: color-mix(in srgb, var(--dss-tone) var(--dss-wash), transparent);
         color: inherit;
         text-align: start;
         font-size: 11px;
@@ -75,17 +93,17 @@ window.__ModuleLoader__.load({
       }
       .dss .dss-filter:hover {
         border-color: var(--dss-tone);
-        background: color-mix(in srgb, var(--dss-tone) 20%, transparent);
+        background: color-mix(in srgb, var(--dss-tone) var(--dss-hover), transparent);
       }
       .dss .dss-filter[aria-pressed="true"] {
         border-color: var(--dss-tone);
-        background: color-mix(in srgb, var(--dss-tone) 23%, transparent);
-        box-shadow: inset 0 0 0 1px var(--dss-tone);
+        background: color-mix(in srgb, var(--dss-tone) var(--dss-selected), transparent);
+        box-shadow: inset 2px 0 var(--dss-tone);
         font-weight: 600;
       }
       .dss-filter svg { width: 12px; height: 12px; }
       .dss-filter svg, .dss-row-icon {
-        color: color-mix(in srgb, var(--dss-tone) 80%, var(--dsw-alias-label-primary));
+        color: color-mix(in srgb, var(--dss-tone) 62%, var(--dsw-alias-label-primary));
         flex: none;
       }
       .dss-filter-label, .dss-title {
@@ -96,9 +114,103 @@ window.__ModuleLoader__.load({
       .dss-count {
         padding: 1px 2px;
         border-radius: 5px;
-        background: color-mix(in srgb, var(--dss-tone) 12%, transparent);
+        background: color-mix(in srgb, currentColor 6%, transparent);
         font-variant-numeric: tabular-nums;
         font-weight: 600;
+      }
+      .dss-panel .dss-filter-picker {
+        justify-self: start;
+        max-inline-size: calc(100% - 12px);
+        margin-inline: 6px;
+      }
+      .dss-panel .dss-filter-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        min-height: 26px;
+        max-inline-size: 100%;
+        padding: 2px 6px;
+        border: 1px solid color-mix(in srgb, var(--dss-tone) var(--dss-edge), transparent);
+        border-radius: var(--dsw-radius-sm);
+        background: color-mix(in srgb, var(--dss-tone) var(--dss-wash), transparent);
+        color: inherit;
+        font-size: 12px;
+      }
+      .dss-filter-trigger > .dss-filter-label,
+      .dss-filter-popup .dss-filter[aria-pressed="true"] > .dss-filter-label {
+        font-weight: 700;
+      }
+      .dss-panel .dss-filter-trigger:hover,
+      .dss-filter-picker:has(> .dss-filter-popup:popover-open) > .dss-filter-trigger {
+        border-color: var(--dss-tone);
+        background: color-mix(in srgb, var(--dss-tone) var(--dss-hover), transparent);
+      }
+      .dss-filter-chevron {
+        display: inline-flex;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .dss-filter-picker:has(> .dss-filter-popup:popover-open) .dss-filter-chevron {
+        transform: rotate(180deg);
+      }
+      .dss-filter-popup {
+        --dss-popup-width: min(224px, calc(100vw - 16px));
+        box-sizing: border-box;
+        inline-size: var(--dss-popup-width);
+        max-block-size: calc(100dvh - 16px);
+        overflow: auto;
+        padding: 8px;
+        border: 1px solid var(--dsw-alias-border-l2);
+        border-radius: var(--dsw-radius-lg);
+        background: var(--dsw-alias-bg-layer-1);
+        color: inherit;
+        box-shadow: var(--dsw-elevation-panel);
+        pointer-events: none;
+      }
+      .dss-filter-popup:popover-open { pointer-events: auto; }
+      @supports (top: anchor(bottom)) {
+        .dss-filter-trigger { anchor-name: var(--dss-filter-anchor); }
+        .dss-filter-popup {
+          inset: auto;
+          margin: 0;
+          position-anchor: var(--dss-filter-anchor);
+          inset-block-start: calc(anchor(end) + 4px);
+          inset-inline-start: clamp(8px, anchor(start), calc(100% - var(--dss-popup-width) - 8px));
+          position-try-fallbacks: flip-block, --dss-filter-center;
+          position-visibility: anchors-visible;
+        }
+        @position-try --dss-filter-center {
+          inset-block: 8px;
+          margin-block: auto;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .dss-filter-chevron { transition: transform 150ms ease-out; }
+        .dss-filter-popup {
+          opacity: 0;
+          transform: scale(.98);
+          transform-origin: 12px 0;
+          transition: opacity 100ms ease-in, transform 100ms ease-in,
+            display 100ms allow-discrete, overlay 100ms allow-discrete;
+        }
+        .dss-filter-popup:popover-open {
+          opacity: 1;
+          transform: none;
+          transition-duration: 150ms;
+          transition-timing-function: cubic-bezier(.2, .75, .25, 1);
+        }
+        @starting-style {
+          .dss-filter-popup:popover-open { opacity: 0; transform: scale(.98); }
+        }
+      }
+      .dss-filter-popup .dss-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+      .dss .dss-filter-popup .dss-filter {
+        gap: 5px;
+        min-height: 32px;
+        padding: 3px 6px;
+        font-size: 12px;
+      }
+      .dss .dss-filter-popup .dss-filter:focus-visible {
+        outline-offset: -2px;
       }
       .dss-list { list-style: none; padding: 0; margin: 0; min-width: 0; }
       .dss-list li { min-width: 0; }
@@ -172,6 +284,98 @@ window.__ModuleLoader__.load({
         background: color-mix(in srgb, var(--dss-tone) 13%, transparent);
       }
       .dss .dss-sidebar-row:focus-visible { outline-offset: -2px; }
+      .dss-groups { display: grid; gap: 10px; }
+      .dss .dss-group-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        min-height: 32px;
+        padding: 0 6px;
+        border: 0;
+        border-radius: var(--dsw-radius-md);
+        background: transparent;
+        color: var(--dsw-alias-label-primary);
+        text-align: start;
+      }
+      .dss .dss-group-head:hover { background: var(--dsw-alias-interactive-bg-hover); }
+      .dss-group-icon, .dss-group-arrow {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 20px;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .dss-group-arrow { display: none; color: var(--dsw-alias-label-tertiary); }
+      .dss-group-arrow svg { transform: rotate(90deg); transition: transform 150ms ease; }
+      .dss-group-head[aria-expanded="false"] .dss-group-icon { display: none; }
+      .dss-group-head[aria-expanded="false"] .dss-group-arrow { display: inline-flex; }
+      .dss-group-head[aria-expanded="false"] .dss-group-arrow svg { transform: none; }
+      @media (hover: hover) {
+        .dss-group-head:hover .dss-group-icon { display: none; }
+        .dss-group-head:hover .dss-group-arrow { display: inline-flex; }
+      }
+      .dss-group-title {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 20px;
+      }
+      .dss-group-count {
+        flex: none;
+        padding: 0 4px;
+        border-radius: 5px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+        color: var(--dsw-alias-label-secondary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+      }
+      .dss-sidebar .dss-row-icon {
+        display: inline-flex;
+        justify-content: center;
+        width: 16px;
+      }
+      .dss-group .dss-list { padding-block: 2px; }
+      .dss-group .dss-more { margin-inline-start: 26px; }
+      .dss-group-body {
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+      }
+      .dss-group-body[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+      .dss-group-body > .dss-group-inner { overflow: hidden; min-height: 0; }
+      @media (prefers-reduced-motion: no-preference) {
+        .dss { --dss-ease: cubic-bezier(.2, .75, .25, 1); }
+        .dss .dss-filter,
+        .dss .dss-group-head,
+        .dss .dss-sidebar-row,
+        .dss .dss-more,
+        .dss-sidebar-toggle {
+          transition: background-color 120ms ease, border-color 120ms ease,
+            box-shadow 120ms ease, color 120ms ease, transform 120ms ease;
+        }
+        .dss .dss-filter:active, .dss .dss-sidebar-row:active { transform: scale(.985); }
+        .dss-group-body {
+          transition: grid-template-rows 180ms var(--dss-ease), opacity 120ms ease;
+        }
+        .dss-sidebar, .dss-panel { animation: dss-enter 180ms var(--dss-ease) both; }
+        .dss-sidebar .dss-list li { animation: dss-row 140ms var(--dss-ease) both; }
+      }
+      @keyframes dss-enter {
+        from { opacity: 0; transform: translateY(4px); }
+        to { opacity: 1; transform: none; }
+      }
+      @keyframes dss-row {
+        from { opacity: 0; transform: translateY(2px); }
+        to { opacity: 1; transform: none; }
+      }
     `
 
     function Icon({ kind, size = 16 }) {
@@ -208,12 +412,52 @@ window.__ModuleLoader__.load({
       return { rows, counts }
     }
 
+    /**
+     * Split matching rows into one section per Workspace, in the workspace
+     * list's own order. Membership comes from the Workspace snapshot, so a
+     * session belongs to the section DSH groups it under; sessions outside
+     * every workspace trail in a final ungrouped section. Inside a section
+     * pinned rows lead, then the rest by latest activity, matching the
+     * workspace browser's default order.
+     */
+    function groupRows(rows, workspaces, pinnedIds) {
+      const pinned = new Set(pinnedIds)
+      const known = new Set(rows.map(row => row.id))
+      const ordered = [...rows].sort((a, b) => (b.updatedAt - a.updatedAt) || (a.id < b.id ? -1 : 1))
+      const leading = list => [...list.filter(row => pinned.has(row.id)), ...list.filter(row => !pinned.has(row.id))]
+      const placed = new Set()
+      const groups = []
+      for (const workspace of workspaces) {
+        const members = new Set()
+        for (const id of workspace.sessionIds) {
+          if (placed.has(id) || !known.has(id)) continue
+          placed.add(id)
+          members.add(id)
+        }
+        if (members.size === 0) continue
+        groups.push({
+          key: workspace.workspaceId,
+          label: workspace.title === '' ? workspace.path : workspace.title,
+          rows: leading(ordered.filter(row => members.has(row.id))),
+        })
+      }
+      const loose = ordered.filter(row => !placed.has(row.id))
+      if (loose.length > 0) groups.push({ key: '', label: '', rows: leading(loose) })
+      return groups
+    }
+
     function useStatusSummary({ useSessions, useSessionStatus, useWorkspaces }) {
       const catalog = useSessions(snapshot => snapshot)
       const statuses = useSessionStatus(snapshot => snapshot)
-      const archived = useWorkspaces(snapshot => snapshot.archivedSessionIds)
+      const workspaces = useWorkspaces(snapshot => snapshot)
+      const archived = workspaces.archivedSessionIds
       const summary = useMemo(() => summarize(catalog, statuses, archived), [catalog, statuses, archived])
-      return { ...summary, loading: catalog.phase === 'pending' }
+      return {
+        ...summary,
+        workspaces: workspaces.items,
+        pinned: workspaces.pinnedSessionIds,
+        loading: catalog.phase === 'pending',
+      }
     }
 
     function StatusFilters({ counts, filter, onSelect, t }) {
@@ -226,6 +470,47 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dss-count' }, counts[kind]))))
     }
 
+    function StatusFilterPicker({ counts, filter, onSelect, t }) {
+      const id = useId()
+      const trigger = useRef(null)
+      const popup = useRef(null)
+      const close = () => {
+        if (popup.current?.matches(':popover-open')) popup.current.hidePopover()
+        trigger.current?.focus({ preventScroll: true })
+      }
+
+      return h('div', {
+        className: 'dss-filter-picker',
+        style: { '--dss-filter-anchor': `--dss-filter-${id.replace(/[^a-z0-9-]/gi, '')}` },
+        onKeyDown: event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing || !popup.current.matches(':popover-open')) return
+          event.preventDefault()
+          close()
+        },
+        onBlur: event => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && popup.current.matches(':popover-open')) {
+            popup.current.hidePopover()
+          }
+        },
+      },
+      h('button', {
+        ref: trigger, type: 'button', className: 'dss-filter-trigger', popoverTarget: id, 'data-kind': filter,
+        'aria-label': `${t(filter)} (${counts[filter]}) · ${t('filter')}`,
+      },
+      h('span', { className: 'dss-row-icon' }, h(Icon, { kind: filter, size: 13 })),
+      h('span', { className: 'dss-filter-label' }, t(filter)),
+      h('span', { className: 'dss-count' }, counts[filter]),
+      h('span', { className: 'dss-filter-chevron' }, h(Icon, { kind: 'chevron', size: 12 }))),
+      h('div', { id, ref: popup, popover: 'auto', className: 'dss-filter-popup' },
+        h(StatusFilters, {
+          counts, filter, t,
+          onSelect: kind => {
+            if (kind !== filter) onSelect(kind)
+            close()
+          },
+        })))
+    }
+
     return {
       inject: ['slots', 'locale', 'uiWorkspace'],
       apply(ctx) {
@@ -234,13 +519,13 @@ window.__ModuleLoader__.load({
 
         function StatusSection({ sessionId, dismissOverlay, ...hooks }) {
           const { counts, rows, loading } = useStatusSummary(hooks)
-          const [filter, setFilter] = useState('all')
+          const [filter, setFilter] = useState('running')
           const [limit, setLimit] = useState(pageSize)
           const matches = filter === 'all' ? rows : rows.filter(row => row.kind === filter)
 
-          return h('div', { className: 'dss' },
+          return h('div', { className: 'dss dss-panel' },
             h('style', null, styles),
-            h(StatusFilters, { counts, filter, t, onSelect: kind => { setFilter(kind); setLimit(pageSize) } }),
+            h(StatusFilterPicker, { counts, filter, t, onSelect: kind => { setFilter(kind); setLimit(pageSize) } }),
             loading || matches.length === 0
               ? h('p', { className: 'dss-message', role: 'status' },
                 t(loading ? 'loading' : 'empty'))
@@ -260,24 +545,77 @@ window.__ModuleLoader__.load({
             }, t(limit < matches.length ? 'more' : 'less')))
         }
 
+        // Folded sections and fully listed groups outlive one open/close of the
+        // status view; they reset on the next page load like the other plugin state.
+        const foldedGroups = new Set()
+        const fullGroups = new Set()
+        const groupPageSize = 5
+
         function SidebarStatus({ id, ...hooks }) {
-          const { counts, rows, loading } = useStatusSummary(hooks)
+          const { counts, rows, workspaces, pinned, loading } = useStatusSummary(hooks)
           const [filter, setFilter] = useState('all')
-          const matches = filter === 'all' ? rows : rows.filter(row => row.kind === filter)
+          const [, setVersion] = useState(0)
+          const sections = useMemo(
+            () => groupRows(filter === 'all' ? rows : rows.filter(row => row.kind === filter), workspaces, pinned),
+            [rows, filter, workspaces, pinned],
+          )
+
+          const renderRow = row => h('li', { key: row.id },
+            h('button', {
+              type: 'button', className: 'dss-sidebar-row', 'data-kind': row.kind,
+              title: `${row.title} · ${t(row.kind)}`,
+              'aria-label': `${row.title} · ${t(row.kind)}`,
+              onClick: () => ctx.uiWorkspace.openSession(row.id),
+            },
+            h('span', { className: 'dss-row-icon' }, h(Icon, { kind: row.kind, size: 14 })),
+            h('span', { className: 'dss-title' }, row.title)))
+
+          const renderSection = section => {
+            const label = section.key === '' ? t('ungrouped') : section.label
+            const bodyId = `${id}-${section.key === '' ? 'ungrouped' : section.key}`
+            const open = !foldedGroups.has(section.key)
+            const listed = fullGroups.has(section.key)
+              ? section.rows.length
+              : Math.min(section.rows.length, groupPageSize)
+            const toggle = () => {
+              if (open) foldedGroups.add(section.key)
+              else foldedGroups.delete(section.key)
+              setVersion(version => version + 1)
+            }
+            const showAll = () => {
+              if (listed < section.rows.length) fullGroups.add(section.key)
+              else fullGroups.delete(section.key)
+              setVersion(version => version + 1)
+            }
+            return h('div', { key: section.key, className: 'dss-group', role: 'group', 'aria-label': label },
+              h('button', {
+                type: 'button', className: 'dss-group-head', title: label,
+                'aria-expanded': open, 'aria-controls': bodyId,
+                onClick: toggle,
+              },
+              h('span', { className: 'dss-group-icon', 'aria-hidden': true },
+                h(Icon, { kind: open ? 'folderOpen' : 'folderClosed', size: 15 })),
+              h('span', { className: 'dss-group-arrow', 'aria-hidden': true }, h(Icon, { kind: 'arrow', size: 12 })),
+              h('span', { className: 'dss-group-title' }, label),
+              h('span', { className: 'dss-group-count' }, section.rows.length)),
+              h('div', { className: 'dss-group-body', 'data-open': open ? 'true' : 'false' },
+                h('div', {
+                  className: 'dss-group-inner', id: bodyId,
+                  inert: !open,
+                },
+                h('ul', { className: 'dss-list' },
+                  section.rows.slice(0, listed).map(renderRow)),
+                section.rows.length > groupPageSize && h('button', {
+                  className: 'dss-more', type: 'button', onClick: showAll,
+                }, t(listed < section.rows.length ? 'showMore' : 'less', { count: section.rows.length - listed })))))
+          }
 
           return h('section', { className: 'dss dss-sidebar', id, 'aria-label': t('sidebar') },
             h(StatusFilters, { counts, filter, t, onSelect: setFilter }),
-            h('div', null,
-              loading || matches.length === 0
+            h('div', { className: 'dss-groups' },
+              loading || sections.length === 0
                 ? h('p', { className: 'dss-message', role: 'status' }, t(loading ? 'loading' : 'empty'))
-                : h('ul', { className: 'dss-list' }, matches.map(row => h('li', { key: row.id },
-                  h('button', {
-                    type: 'button', className: 'dss-sidebar-row', 'data-kind': row.kind,
-                    title: `${row.title} · ${t(row.kind)}`,
-                    'aria-label': `${row.title} · ${t(row.kind)}`,
-                    onClick: () => ctx.uiWorkspace.openSession(row.id),
-                  }, h('span', { className: 'dss-row-icon' }, h(Icon, { kind: row.kind, size: 14 })),
-                  h('span', { className: 'dss-title' }, row.title)))))))
+                : sections.map(renderSection)))
         }
 
         function WorkspaceStatusToolbar(hooks) {

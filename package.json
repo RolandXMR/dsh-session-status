@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Live session status summary and filters for DeepSeek Harness.",
   "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/RolandXMR/dsh-session-status.git"
