@@ -8,6 +8,8 @@ The sidebar groups the matching conversations by workspace, in the workspace lis
 
 Each top-level conversation counts once. Pending interaction takes priority over running, followed by an unread failure, unread, and idle. A running direct subagent contributes to its parent conversation's running status. The catalog excludes archived conversations, blank drafts, and internal subagent and side sessions.
 
+Running rows show how long the run has been going and tick once per second; pending, unread, and failed rows show how long ago the conversation last received a message; idle rows stay bare. DSH does not store when a run began, so the plugin times each run from the moment it sees that run start. A run already in progress when the page loads falls back to the last message time, and only while that message is under five minutes old; an older run shows no time until it restarts.
+
 ## Install
 
 In DSH, go to **Plugins → Add plugin** and select this repository's local directory. Requires DSH Desktop with the session-panel and session-status client packages, starting with 0.3.0-rc.3.

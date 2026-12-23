@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-session-status',
   factory(require) {
-    const { createElement: h, Fragment, useId, useLayoutEffect, useMemo, useRef, useState } = require('react')
+    const { createElement: h, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } = require('react')
     const { createPortal } = require('react-dom')
     const section = 'conversation.session.panel.section'
     const sidebarFooter = 'sidebar.footer.action'
@@ -29,6 +29,10 @@ window.__ModuleLoader__.load({
         loading: 'Loading sessions…', empty: 'No sessions in this view.',
         more: 'Show more sessions', less: 'Show fewer sessions', ungrouped: 'Ungrouped',
         showMore: 'Show {count} more sessions',
+        sinceTitle: 'Running for {time}', lastTitle: 'Last message {time} ago',
+        elapsedSeconds: '{seconds}s', elapsedMinutes: '{minutes}m {seconds}s',
+        elapsedHours: '{hours}h {minutes}m', elapsedDays: '{days}d {hours}h',
+        agoNow: 'now', agoMinutes: '{minutes}m ago', agoHours: '{hours}h ago', agoDays: '{days}d ago',
       },
       zh: {
         title: 'Status', all: '全部', running: '进行中', pending: '待处理',
@@ -37,6 +41,10 @@ window.__ModuleLoader__.load({
         loading: '正在加载会话…', empty: '此视图暂无会话。',
         more: '显示更多会话', less: '收起会话列表', ungrouped: '未分组',
         showMore: '显示另外 {count} 个会话',
+        sinceTitle: '已运行 {time}', lastTitle: '上次发言 {time}前',
+        elapsedSeconds: '{seconds}秒', elapsedMinutes: '{minutes}分{seconds}秒',
+        elapsedHours: '{hours}小时{minutes}分', elapsedDays: '{days}天{hours}小时',
+        agoNow: '刚刚', agoMinutes: '{minutes}分前', agoHours: '{hours}小时前', agoDays: '{days}天前',
       },
     }
 
@@ -117,6 +125,18 @@ window.__ModuleLoader__.load({
         background: color-mix(in srgb, currentColor 6%, transparent);
         font-variant-numeric: tabular-nums;
         font-weight: 600;
+      }
+      .dss-time {
+        flex: none;
+        margin-inline-start: auto;
+        padding-inline-start: 4px;
+        color: var(--dsw-alias-label-tertiary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .dss-time[data-kind="running"] {
+        color: color-mix(in srgb, var(--dss-tone) 68%, var(--dsw-alias-label-secondary));
       }
       .dss-panel .dss-filter-picker {
         justify-self: start;
@@ -387,7 +407,7 @@ window.__ModuleLoader__.load({
       }, h('path', { d: path }))
     }
 
-    function summarize(catalog, statuses, archivedIds) {
+    function summarize(catalog, statuses, archivedIds, now = Date.now()) {
       const archived = new Set(archivedIds)
       const counts = { all: 0, running: 0, pending: 0, unread: 0, fail: 0, idle: 0 }
       const rows = []
@@ -396,15 +416,19 @@ window.__ModuleLoader__.load({
         if (row.blank || archived.has(id) || row.origin === 'subagent' || row.origin === 'side') continue
         const status = statuses.get(id)
         const children = catalog.projectionsBySession[id]?.values.subagentCatalog
-        const running = (status?.running ?? row.running) || children?.some(
+        const childRuns = (children ?? []).filter(
           child => statuses.get(child.id)?.running ?? catalog.byId[child.id]?.running,
         )
+        const running = (status?.running ?? row.running) || childRuns.length > 0
         const kind = status?.pendingInteraction ? 'pending'
           : running ? 'running'
           : status?.completionFailed ? 'fail'
           : status?.completionUnread ? 'unread'
           : 'idle'
-        rows.push({ id, kind, title: row.displayTitle, updatedAt: row.updatedAt })
+        rows.push({
+          id, kind, title: row.displayTitle, updatedAt: row.updatedAt,
+          since: running ? runSince(id, childRuns, row.updatedAt, now) : undefined,
+        })
         counts[kind] += 1
       }
       counts.all = rows.length
@@ -446,18 +470,105 @@ window.__ModuleLoader__.load({
       return groups
     }
 
+    /**
+     * How long a Session has been running is never stored: the status snapshot
+     * only carries a boolean, so the moment a run starts is what this plugin
+     * saw. Starts survive folding the view but not a page load, where the last
+     * message time stands in only while the run is still young enough for that
+     * message to have triggered it.
+     */
+    const runStarts = new Map()
+    const freshRunWindowMs = 5 * 60 * 1000
+
+    function reconcileRunStarts(statuses, now = Date.now()) {
+      const running = new Set()
+      for (const [id, status] of statuses) {
+        if (status?.running !== true) continue
+        running.add(id)
+        if (!runStarts.has(id)) runStarts.set(id, now)
+      }
+      for (const id of [...runStarts.keys()]) if (!running.has(id)) runStarts.delete(id)
+      return runStarts
+    }
+
+    function runSince(id, childRuns, updatedAt, now) {
+      const starts = [runStarts.get(id), ...childRuns.map(child => runStarts.get(child.id))]
+        .filter(start => typeof start === 'number')
+      if (starts.length > 0) return Math.min(...starts)
+      return now - updatedAt <= freshRunWindowMs ? updatedAt : undefined
+    }
+
+    function elapsedParts(ms) {
+      const total = Math.max(0, Math.floor(ms / 1000))
+      const totalMinutes = Math.floor(total / 60)
+      const totalHours = Math.floor(totalMinutes / 60)
+      return {
+        days: Math.floor(totalHours / 24),
+        hours: totalHours % 24,
+        minutes: totalMinutes % 60,
+        seconds: total % 60,
+      }
+    }
+
+    function formatElapsed(ms, t) {
+      const { days, hours, minutes, seconds } = elapsedParts(ms)
+      if (days > 0) return t('elapsedDays', { days, hours })
+      if (hours > 0) return t('elapsedHours', { hours, minutes })
+      if (minutes > 0) return t('elapsedMinutes', { minutes, seconds })
+      return t('elapsedSeconds', { seconds })
+    }
+
+    function formatAgo(ms, t) {
+      const { days, hours, minutes } = elapsedParts(ms)
+      if (days > 0) return t('agoDays', { days })
+      if (hours > 0) return t('agoHours', { hours })
+      if (minutes > 0) return t('agoMinutes', { minutes })
+      return t('agoNow')
+    }
+
+    function rowLabel(row, now, t) {
+      const base = `${row.title} · ${t(row.kind)}`
+      // A run with no known start says nothing rather than borrowing the last
+      // message time, which would read as if the run were that old.
+      if (row.kind === 'running') {
+        if (row.since === undefined) return { title: base, time: undefined }
+        const time = formatElapsed(now - row.since, t)
+        return { title: `${base} · ${t('sinceTitle', { time })}`, time: { text: time } }
+      }
+      if (row.kind === 'idle') return { title: base, time: undefined }
+      const time = formatAgo(now - row.updatedAt, t)
+      return { title: `${base} · ${t('lastTitle', { time })}`, time: { text: time } }
+    }
+
     function useStatusSummary({ useSessions, useSessionStatus, useWorkspaces }) {
       const catalog = useSessions(snapshot => snapshot)
       const statuses = useSessionStatus(snapshot => snapshot)
       const workspaces = useWorkspaces(snapshot => snapshot)
       const archived = workspaces.archivedSessionIds
-      const summary = useMemo(() => summarize(catalog, statuses, archived), [catalog, statuses, archived])
+      const summary = useMemo(() => {
+        const now = Date.now()
+        reconcileRunStarts(statuses, now)
+        return summarize(catalog, statuses, archived, now)
+      }, [catalog, statuses, archived])
       return {
         ...summary,
         workspaces: workspaces.items,
         pinned: workspaces.pinnedSessionIds,
         loading: catalog.phase === 'pending',
       }
+    }
+
+    // Only a running row needs the clock, and only once per second, so idle
+    // views stay still.
+    function useNow(active) {
+      const [now, setNow] = useState(() => Date.now())
+      useEffect(() => {
+        if (!active) return undefined
+        setNow(Date.now())
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [active])
+      return now
     }
 
     function StatusFilters({ counts, filter, onSelect, t }) {
@@ -522,6 +633,7 @@ window.__ModuleLoader__.load({
           const [filter, setFilter] = useState('running')
           const [limit, setLimit] = useState(pageSize)
           const matches = filter === 'all' ? rows : rows.filter(row => row.kind === filter)
+          const now = useNow(rows.some(row => row.kind === 'running'))
 
           return h('div', { className: 'dss dss-panel' },
             h('style', null, styles),
@@ -529,16 +641,21 @@ window.__ModuleLoader__.load({
             loading || matches.length === 0
               ? h('p', { className: 'dss-message', role: 'status' },
                 t(loading ? 'loading' : 'empty'))
-              : h('ul', { className: 'dss-list' }, matches.slice(0, limit).map(row =>
-                h('li', { key: row.id, 'data-session-panel-row': '', 'data-kind': row.kind },
+              : h('ul', { className: 'dss-list' }, matches.slice(0, limit).map(row => {
+                const label = rowLabel(row, now, t)
+                return h('li', { key: row.id, 'data-session-panel-row': '', 'data-kind': row.kind },
                   h('button', {
-                    type: 'button', 'data-row-part': 'body', title: row.title,
-                    'aria-label': `${row.title} · ${t(row.kind)}`,
+                    type: 'button', 'data-row-part': 'body', title: label.title,
+                    'aria-label': label.title,
                     'aria-current': row.id === sessionId ? 'true' : undefined,
                     onClick: () => { ctx.uiWorkspace.openSession(row.id); dismissOverlay() },
                   },
                   h('span', { className: 'dss-row-icon', 'data-row-part': 'icon' }, h(Icon, { kind: row.kind })),
-                  h('span', { className: 'dss-title', 'data-row-part': 'content' }, row.title))))),
+                  h('span', { className: 'dss-title', 'data-row-part': 'content' }, row.title),
+                  label.time && h('span', {
+                    className: 'dss-time', 'data-kind': row.kind,
+                  }, label.time.text)))
+              })),
             matches.length > pageSize && h('button', {
               className: 'dss-more', type: 'button',
               onClick: () => setLimit(limit < matches.length ? limit + pageSize : pageSize),
@@ -559,16 +676,21 @@ window.__ModuleLoader__.load({
             () => groupRows(filter === 'all' ? rows : rows.filter(row => row.kind === filter), workspaces, pinned),
             [rows, filter, workspaces, pinned],
           )
+          const now = useNow(rows.some(row => row.kind === 'running'))
 
-          const renderRow = row => h('li', { key: row.id },
-            h('button', {
-              type: 'button', className: 'dss-sidebar-row', 'data-kind': row.kind,
-              title: `${row.title} · ${t(row.kind)}`,
-              'aria-label': `${row.title} · ${t(row.kind)}`,
-              onClick: () => ctx.uiWorkspace.openSession(row.id),
-            },
-            h('span', { className: 'dss-row-icon' }, h(Icon, { kind: row.kind, size: 14 })),
-            h('span', { className: 'dss-title' }, row.title)))
+          const renderRow = row => {
+            const label = rowLabel(row, now, t)
+            return h('li', { key: row.id },
+              h('button', {
+                type: 'button', className: 'dss-sidebar-row', 'data-kind': row.kind,
+                title: label.title,
+                'aria-label': label.title,
+                onClick: () => ctx.uiWorkspace.openSession(row.id),
+              },
+              h('span', { className: 'dss-row-icon' }, h(Icon, { kind: row.kind, size: 14 })),
+              h('span', { className: 'dss-title' }, row.title),
+              label.time && h('span', { className: 'dss-time', 'data-kind': row.kind }, label.time.text)))
+          }
 
           const renderSection = section => {
             const label = section.key === '' ? t('ungrouped') : section.label

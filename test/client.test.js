@@ -10,7 +10,11 @@ const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const start = source.indexOf('    function summarize(')
 const end = source.indexOf('    function useStatusSummary(')
 if (start === -1 || end === -1 || end < start) throw new Error('cannot locate the status helpers in client.js')
-const { summarize, groupRows } = new Function(`${source.slice(start, end)}; return { summarize, groupRows }`)()
+const {
+  summarize, groupRows, reconcileRunStarts, runStarts, elapsedParts, formatElapsed, formatAgo, rowLabel,
+} = new Function(
+  `${source.slice(start, end)}; return { summarize, groupRows, reconcileRunStarts, runStarts, elapsedParts, formatElapsed, formatAgo, rowLabel }`,
+)()
 
 const catalog = {
   phase: 'ready',
@@ -82,4 +86,81 @@ test('groupRows breaks equal activity by session id', () => {
 test('groupRows falls back to one ungrouped section without workspaces', () => {
   const rows = [{ id: 'x', kind: 'idle', title: 'X', updatedAt: 1 }]
   assert.deepEqual(groupRows(rows, [], []).map(group => group.key), [''])
+})
+
+// Elapsed time: the status snapshot only reports a boolean, so the plugin times
+// each run itself and falls back to the last message only for a fresh run.
+const runningCatalog = {
+  phase: 'ready',
+  ids: ['parent', 'solo', 'stopped', 'old'],
+  byId: {
+    parent: { id: 'parent', updatedAt: 10, displayTitle: 'Parent' },
+    solo: { id: 'solo', updatedAt: 20, displayTitle: 'Solo' },
+    stopped: { id: 'stopped', updatedAt: 30, displayTitle: 'Stopped' },
+    old: { id: 'old', updatedAt: 40, displayTitle: 'Old', running: true },
+  },
+  projectionsBySession: {
+    parent: { values: { subagentCatalog: [{ id: 'kid' }, { id: 'idle-kid' }] } },
+  },
+}
+
+test('runStarts records a run once and forgets it after the run ends', () => {
+  runStarts.clear()
+  reconcileRunStarts(new Map([['solo', { running: true }]]), 1000)
+  reconcileRunStarts(new Map([['solo', { running: true }]]), 5000)
+  assert.equal(runStarts.get('solo'), 1000, 'a second snapshot keeps the first start')
+  reconcileRunStarts(new Map([['solo', { running: false }]]), 6000)
+  assert.equal(runStarts.size, 0, 'a finished run is dropped')
+})
+
+test('summarize dates a running row from the earliest running agent', () => {
+  runStarts.clear()
+  const live = new Map([
+    ['parent', { running: false }],
+    ['kid', { running: true }],
+    ['solo', { running: true }],
+  ])
+  reconcileRunStarts(live, 900)
+  const { rows } = summarize(runningCatalog, live, [], 1000)
+  const row = id => rows.find(candidate => candidate.id === id)
+  assert.equal(row('solo').kind, 'running')
+  assert.equal(row('solo').since, 900)
+  assert.equal(row('parent').kind, 'running', 'a running child makes the parent row running')
+  assert.equal(row('parent').since, 900, 'the child start stands in for the parent')
+  assert.equal(row('stopped').since, undefined)
+})
+
+test('summarize falls back to the last message only for a fresh run', () => {
+  runStarts.clear()
+  const fresh = new Map([['old', { running: true }]])
+  assert.equal(summarize(runningCatalog, fresh, [], 40 + 30_000).rows.find(row => row.id === 'old').since, 40)
+  assert.equal(summarize(runningCatalog, fresh, [], 40 + 6 * 60_000).rows.find(row => row.id === 'old').since, undefined)
+})
+
+test('elapsed and ago labels pick the largest whole unit', () => {
+  assert.deepEqual(elapsedParts(0), { days: 0, hours: 0, minutes: 0, seconds: 0 })
+  assert.deepEqual(elapsedParts(125_900), { days: 0, hours: 0, minutes: 2, seconds: 5 })
+  assert.deepEqual(elapsedParts(90_061_000), { days: 1, hours: 1, minutes: 1, seconds: 1 })
+  const t = (key, vars) => `${key}(${Object.values(vars ?? {}).join(',')})`
+  assert.equal(formatElapsed(9_000, t), 'elapsedSeconds(9)')
+  assert.equal(formatElapsed(125_000, t), 'elapsedMinutes(2,5)')
+  assert.equal(formatElapsed(3_720_000, t), 'elapsedHours(1,2)')
+  assert.equal(formatElapsed(90_000_000, t), 'elapsedDays(1,1)')
+  assert.equal(formatAgo(20_000, t), 'agoNow()')
+  assert.equal(formatAgo(240_000, t), 'agoMinutes(4)')
+  assert.equal(formatAgo(7_200_000, t), 'agoHours(2)')
+  assert.equal(formatAgo(180_000_000, t), 'agoDays(2)')
+})
+
+test('rowLabel times running rows and leaves idle rows bare', () => {
+  const t = (key, vars) => (vars ? `${key}(${Object.values(vars).join(',')})` : key)
+  const running = rowLabel({ kind: 'running', title: 'R', updatedAt: 0, since: 1_000 }, 6_000, t)
+  assert.equal(running.time.text, 'elapsedSeconds(5)')
+  assert.equal(running.title, 'R · running · sinceTitle(elapsedSeconds(5))')
+  const unknown = rowLabel({ kind: 'running', title: 'R', updatedAt: 0 }, 6_000, t)
+  assert.equal(unknown.time, undefined, 'a run with no known start shows no time')
+  const pending = rowLabel({ kind: 'pending', title: 'P', updatedAt: 6_000 - 120_000 }, 6_000, t)
+  assert.equal(pending.time.text, 'agoMinutes(2)')
+  assert.equal(pending.title, 'P · pending · lastTitle(agoMinutes(2))')
+  assert.equal(rowLabel({ kind: 'idle', title: 'I', updatedAt: 0 }, 6_000, t).time, undefined)
 })
