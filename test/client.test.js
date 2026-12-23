@@ -12,9 +12,9 @@ const end = source.indexOf('    function useStatusSummary(')
 if (start === -1 || end === -1 || end < start) throw new Error('cannot locate the status helpers in client.js')
 const {
   summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel,
-  openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts,
+  openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedRead,
 } = new Function(
-  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts }`,
+  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedRead }`,
 )()
 
 const catalog = {
@@ -202,6 +202,7 @@ test('preferRunStart keeps newer watched evidence over a logged start', () => {
 })
 test('refreshLoggedStarts stores the open turn start of each running session', async () => {
   loggedStarts.set('stale', 1)
+  loggedRead.clear()
   const asked = []
   const session = {
     async page(request) {
@@ -218,6 +219,7 @@ test('refreshLoggedStarts stores the open turn start of each running session', a
 
 test('refreshLoggedStarts ignores failures and closed turns', async () => {
   loggedStarts.clear()
+  loggedRead.clear()
   const failing = { page: async () => ({ ok: false, error: { code: 'denied' } }) }
   refreshLoggedStarts(['s2'], failing)
   const closed = { page: async () => ({ ok: true, value: { records: [{ event: { type: 'turn/start', time: 5 } }, { event: { type: 'turn/end', time: 9 } }] } }) }

@@ -514,21 +514,27 @@ window.__ModuleLoader__.load({
 
     const runClock = createRunClock()
 
-    // The Host remembers when each turn began, and the newest history page of a
-    // Session carries it, so a running Session's start can be read back instead
-    // of only guessed. That is the same value the chat's own run counter uses,
-    // which is why it survives a reload.
+    // A Session's log holds the moment its open turn began, and the newest
+    // history page carries that event, so a running Session's start can be read
+    // back instead of guessed — the same value the chat's own run counter shows.
     const loggedStarts = new Map()
     const loggedListeners = new Set()
     const loggedInFlight = new Set()
+    const loggedRead = new Set()
     let remoteSession
+    // Ask for a page wide enough to cross a Turn start: a message-aligned page of
+    // one message stops before the turn/start event that precedes it.
+    const pageRequest = () => ({
+      maxMessages: 500,
+      turnWindow: { minMessages: 50, minTurns: 2 },
+    })
 
     function notifyLogged() {
       for (const listener of [...loggedListeners]) listener()
     }
 
-    // Pages are message-aligned, so the open turn appears as a start with no
-    // later end; a start followed by an end belongs to a finished turn.
+    // The open turn is a start with no later end; a start followed by an end
+    // belongs to a turn that already finished.
     function openTurnStart(records) {
       let start
       for (const record of records ?? []) {
@@ -555,25 +561,27 @@ window.__ModuleLoader__.load({
       return timing
     }
 
+    // One page per running Session per view: the answer only changes when a new
+    // turn begins, which is a moment this plugin sees as a status transition.
     function refreshLoggedStarts(ids, session = remoteSession) {
       if (typeof session?.page !== 'function') return
       const wanted = new Set(ids)
       for (const id of [...loggedStarts.keys()]) if (!wanted.has(id)) loggedStarts.delete(id)
+      for (const id of [...loggedRead]) if (!wanted.has(id)) loggedRead.delete(id)
       for (const id of wanted) {
-        if (loggedInFlight.has(id)) continue
+        if (loggedRead.has(id) || loggedInFlight.has(id)) continue
         loggedInFlight.add(id)
-        const request = { address: { kind: 'session', sessionId: id }, maxMessages: 1 }
+        const request = { address: { kind: 'session', sessionId: id }, ...pageRequest() }
         Promise.resolve(session.page(request, new AbortController().signal))
           .then(result => {
             if (result?.ok !== true) return
+            loggedRead.add(id)
             const start = openTurnStart(result.value?.records)
             if (start === undefined) return
-            if (loggedStarts.get(id) === start) return
             loggedStarts.set(id, start)
-            notifyLogged()
           })
           .catch(() => {})
-          .finally(() => { loggedInFlight.delete(id) })
+          .finally(() => { loggedInFlight.delete(id); notifyLogged() })
       }
     }
 
@@ -645,10 +653,8 @@ window.__ModuleLoader__.load({
       // once in a while so a turn that began under this view is picked up.
       useEffect(() => {
         if (runningKey === '') return undefined
-        const ids = runningKey.split(',')
-        refreshLoggedStarts(ids)
-        const timer = setInterval(() => refreshLoggedStarts(ids), 30000)
-        return () => clearInterval(timer)
+        refreshLoggedStarts(runningKey.split(','))
+        return undefined
       }, [runningKey])
       return {
         ...summary,

@@ -10,7 +10,7 @@ Each top-level conversation counts once. Pending interaction takes priority over
 
 Running rows show how long the run has been going and tick once per second; pending, unread, and failed rows show how long ago the conversation last received a message; idle rows stay bare.
 
-The start of a run comes from the session's own history: the plugin asks the Host for the newest page of a running session and reads the open turn's `turn/start` time, the same timestamp the chat's **Deep diving for …** counter shows. That survives a page reload and matches the conversation view. When that read is unavailable, the plugin falls back to the moment it watched the run begin, and a run that was already going at that point is marked **≥ 5m** — a floor rather than a guess at its real start.
+The start of a run comes from the session's own history: the plugin asks the Host for one history page of each running session (wide enough to cross a turn boundary, since a page otherwise stops before `turn/start`) and reads the open turn's start time — the same timestamp the chat's **Deep diving for …** counter shows. That page is read once per session per view and then cached; a new turn is picked up from the run-status transition. That survives a page reload and matches the conversation view. When that read is unavailable, the plugin falls back to the moment it watched the run begin, and a run that was already going at that point is marked **≥ 5m** — a floor rather than a guess at its real start.
 
 ## Install
 
