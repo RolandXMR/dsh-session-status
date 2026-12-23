@@ -11,9 +11,9 @@ const start = source.indexOf('    function summarize(')
 const end = source.indexOf('    function useStatusSummary(')
 if (start === -1 || end === -1 || end < start) throw new Error('cannot locate the status helpers in client.js')
 const {
-  summarize, groupRows, reconcileRunStarts, runStarts, elapsedParts, formatElapsed, formatAgo, rowLabel,
+  summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel,
 } = new Function(
-  `${source.slice(start, end)}; return { summarize, groupRows, reconcileRunStarts, runStarts, elapsedParts, formatElapsed, formatAgo, rowLabel }`,
+  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel }`,
 )()
 
 const catalog = {
@@ -89,7 +89,8 @@ test('groupRows falls back to one ungrouped section without workspaces', () => {
 })
 
 // Elapsed time: the status snapshot only reports a boolean, so the plugin times
-// each run itself and falls back to the last message only for a fresh run.
+// each run itself, and only ever claims a lower bound for a run it did not see
+// begin.
 const runningCatalog = {
   phase: 'ready',
   ids: ['parent', 'solo', 'stopped', 'old'],
@@ -104,37 +105,51 @@ const runningCatalog = {
   },
 }
 
-test('runStarts records a run once and forgets it after the run ends', () => {
-  runStarts.clear()
-  reconcileRunStarts(new Map([['solo', { running: true }]]), 1000)
-  reconcileRunStarts(new Map([['solo', { running: true }]]), 5000)
-  assert.equal(runStarts.get('solo'), 1000, 'a second snapshot keeps the first start')
-  reconcileRunStarts(new Map([['solo', { running: false }]]), 6000)
-  assert.equal(runStarts.size, 0, 'a finished run is dropped')
+test('a start is recorded once for a run the clock watched begin', () => {
+  const run = createRunClock()
+  run.reconcile(new Map([['other', { running: false }]]), 0)
+  run.reconcile(new Map([['solo', { running: true }]]), 1_000)
+  run.reconcile(new Map([['solo', { running: true }]]), 5_000)
+  assert.deepEqual(run.since('solo', []), { since: 1_000, atLeast: false }, 'a later snapshot keeps the first start')
+  run.reconcile(new Map([['solo', { running: false }]]), 6_000)
+  assert.deepEqual(run.since('solo', []), { since: undefined, atLeast: false }, 'a finished run is dropped')
+})
+
+test('a run already going at first sight keeps a lower bound', () => {
+  const run = createRunClock()
+  run.reconcile(new Map([['solo', { running: true }]]), 100)
+  assert.deepEqual(run.since('solo', []), { since: 100, atLeast: true }, 'the mount time is only a floor')
+  run.reconcile(new Map([['solo', { running: false }]]), 200)
+  run.reconcile(new Map([['solo', { running: true }]]), 300)
+  assert.deepEqual(run.since('solo', []), { since: 300, atLeast: false }, 'the next run is timed exactly')
 })
 
 test('summarize dates a running row from the earliest running agent', () => {
-  runStarts.clear()
+  const run = createRunClock()
+  run.reconcile(new Map([['parent', { running: false }]]), 0)
   const live = new Map([
     ['parent', { running: false }],
     ['kid', { running: true }],
     ['solo', { running: true }],
   ])
-  reconcileRunStarts(live, 900)
-  const { rows } = summarize(runningCatalog, live, [], 1000)
+  run.reconcile(live, 900)
+  const { rows } = summarize(runningCatalog, live, [], run)
   const row = id => rows.find(candidate => candidate.id === id)
   assert.equal(row('solo').kind, 'running')
   assert.equal(row('solo').since, 900)
+  assert.equal(row('solo').atLeast, false)
   assert.equal(row('parent').kind, 'running', 'a running child makes the parent row running')
   assert.equal(row('parent').since, 900, 'the child start stands in for the parent')
   assert.equal(row('stopped').since, undefined)
 })
 
-test('summarize falls back to the last message only for a fresh run', () => {
-  runStarts.clear()
-  const fresh = new Map([['old', { running: true }]])
-  assert.equal(summarize(runningCatalog, fresh, [], 40 + 30_000).rows.find(row => row.id === 'old').since, 40)
-  assert.equal(summarize(runningCatalog, fresh, [], 40 + 6 * 60_000).rows.find(row => row.id === 'old').since, undefined)
+test('summarize marks a run it did not watch begin as a lower bound', () => {
+  const run = createRunClock()
+  const runningOld = new Map([['old', { running: true }]])
+  run.reconcile(runningOld, 500)
+  const row = summarize(runningCatalog, runningOld, [], run).rows.find(candidate => candidate.id === 'old')
+  assert.equal(row.since, 500)
+  assert.equal(row.atLeast, true)
 })
 
 test('elapsed and ago labels pick the largest whole unit', () => {
@@ -157,6 +172,9 @@ test('rowLabel times running rows and leaves idle rows bare', () => {
   const running = rowLabel({ kind: 'running', title: 'R', updatedAt: 0, since: 1_000 }, 6_000, t)
   assert.equal(running.time.text, 'elapsedSeconds(5)')
   assert.equal(running.title, 'R · running · sinceTitle(elapsedSeconds(5))')
+  const bound = rowLabel({ kind: 'running', title: 'R', updatedAt: 0, since: 1_000, atLeast: true }, 6_000, t)
+  assert.equal(bound.time.text, 'atLeast(elapsedSeconds(5))')
+  assert.equal(bound.title, 'R · running · atLeastTitle(elapsedSeconds(5))')
   const unknown = rowLabel({ kind: 'running', title: 'R', updatedAt: 0 }, 6_000, t)
   assert.equal(unknown.time, undefined, 'a run with no known start shows no time')
   const pending = rowLabel({ kind: 'pending', title: 'P', updatedAt: 6_000 - 120_000 }, 6_000, t)

@@ -29,7 +29,8 @@ window.__ModuleLoader__.load({
         loading: 'Loading sessions…', empty: 'No sessions in this view.',
         more: 'Show more sessions', less: 'Show fewer sessions', ungrouped: 'Ungrouped',
         showMore: 'Show {count} more sessions',
-        sinceTitle: 'Running for {time}', lastTitle: 'Last message {time} ago',
+        sinceTitle: 'Running for {time}', atLeastTitle: 'Running for at least {time}',
+        atLeast: '≥ {time}', lastTitle: 'Last message {time} ago',
         elapsedSeconds: '{seconds}s', elapsedMinutes: '{minutes}m {seconds}s',
         elapsedHours: '{hours}h {minutes}m', elapsedDays: '{days}d {hours}h',
         agoNow: 'now', agoMinutes: '{minutes}m ago', agoHours: '{hours}h ago', agoDays: '{days}d ago',
@@ -41,7 +42,8 @@ window.__ModuleLoader__.load({
         loading: '正在加载会话…', empty: '此视图暂无会话。',
         more: '显示更多会话', less: '收起会话列表', ungrouped: '未分组',
         showMore: '显示另外 {count} 个会话',
-        sinceTitle: '已运行 {time}', lastTitle: '上次发言 {time}前',
+        sinceTitle: '已运行 {time}', atLeastTitle: '已运行至少 {time}',
+        atLeast: '≥ {time}', lastTitle: '上次发言 {time}前',
         elapsedSeconds: '{seconds}秒', elapsedMinutes: '{minutes}分{seconds}秒',
         elapsedHours: '{hours}小时{minutes}分', elapsedDays: '{days}天{hours}小时',
         agoNow: '刚刚', agoMinutes: '{minutes}分前', agoHours: '{hours}小时前', agoDays: '{days}天前',
@@ -407,7 +409,7 @@ window.__ModuleLoader__.load({
       }, h('path', { d: path }))
     }
 
-    function summarize(catalog, statuses, archivedIds, now = Date.now()) {
+    function summarize(catalog, statuses, archivedIds, clock = runClock) {
       const archived = new Set(archivedIds)
       const counts = { all: 0, running: 0, pending: 0, unread: 0, fail: 0, idle: 0 }
       const rows = []
@@ -420,6 +422,7 @@ window.__ModuleLoader__.load({
           child => statuses.get(child.id)?.running ?? catalog.byId[child.id]?.running,
         )
         const running = (status?.running ?? row.running) || childRuns.length > 0
+        const timing = running ? clock.since(id, childRuns) : NO_RUN
         const kind = status?.pendingInteraction ? 'pending'
           : running ? 'running'
           : status?.completionFailed ? 'fail'
@@ -427,7 +430,7 @@ window.__ModuleLoader__.load({
           : 'idle'
         rows.push({
           id, kind, title: row.displayTitle, updatedAt: row.updatedAt,
-          since: running ? runSince(id, childRuns, row.updatedAt, now) : undefined,
+          since: timing.since, atLeast: timing.atLeast,
         })
         counts[kind] += 1
       }
@@ -471,32 +474,43 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * How long a Session has been running is never stored: the status snapshot
-     * only carries a boolean, so the moment a run starts is what this plugin
-     * saw. Starts survive folding the view but not a page load, where the last
-     * message time stands in only while the run is still young enough for that
-     * message to have triggered it.
+     * DSH never reports when a run began: the status snapshot carries a boolean
+     * only, so a start is known just when this plugin watched the run begin.
+     * Runs already going when the view first subscribed keep that moment as a
+     * lower bound and are labelled as such instead of inventing a start.
      */
-    const runStarts = new Map()
-    const freshRunWindowMs = 5 * 60 * 1000
+    const NO_RUN = { since: undefined, atLeast: false }
 
-    function reconcileRunStarts(statuses, now = Date.now()) {
-      const running = new Set()
-      for (const [id, status] of statuses) {
-        if (status?.running !== true) continue
-        running.add(id)
-        if (!runStarts.has(id)) runStarts.set(id, now)
+    function createRunClock() {
+      const starts = new Map()
+      const watched = new Map()
+      const known = list => list.filter(start => typeof start === 'number')
+      let primed = false
+      return {
+        reconcile(statuses, now = Date.now()) {
+          const running = new Set()
+          for (const [id, status] of statuses) if (status?.running === true) running.add(id)
+          if (!primed && statuses.size > 0) {
+            primed = true
+            for (const id of running) watched.set(id, now)
+          }
+          for (const id of running) if (!starts.has(id) && !watched.has(id)) starts.set(id, now)
+          for (const id of [...starts.keys()]) if (!running.has(id)) starts.delete(id)
+          for (const id of [...watched.keys()]) if (!running.has(id)) watched.delete(id)
+        },
+        // A row runs when its own agent or a direct subagent does, so the
+        // earliest known start of the agent and its running children wins.
+        since(id, childRuns) {
+          const found = known([starts.get(id), ...childRuns.map(child => starts.get(child.id))])
+          if (found.length > 0) return { since: Math.min(...found), atLeast: false }
+          const bounds = known([watched.get(id), ...childRuns.map(child => watched.get(child.id))])
+          if (bounds.length > 0) return { since: Math.min(...bounds), atLeast: true }
+          return NO_RUN
+        },
       }
-      for (const id of [...runStarts.keys()]) if (!running.has(id)) runStarts.delete(id)
-      return runStarts
     }
 
-    function runSince(id, childRuns, updatedAt, now) {
-      const starts = [runStarts.get(id), ...childRuns.map(child => runStarts.get(child.id))]
-        .filter(start => typeof start === 'number')
-      if (starts.length > 0) return Math.min(...starts)
-      return now - updatedAt <= freshRunWindowMs ? updatedAt : undefined
-    }
+    const runClock = createRunClock()
 
     function elapsedParts(ms) {
       const total = Math.max(0, Math.floor(ms / 1000))
@@ -528,11 +542,12 @@ window.__ModuleLoader__.load({
 
     function rowLabel(row, now, t) {
       const base = `${row.title} · ${t(row.kind)}`
-      // A run with no known start says nothing rather than borrowing the last
-      // message time, which would read as if the run were that old.
+      // A run whose start nobody watched shows only what is certain: it has been
+      // going at least as long as this view has been watching it.
       if (row.kind === 'running') {
         if (row.since === undefined) return { title: base, time: undefined }
         const time = formatElapsed(now - row.since, t)
+        if (row.atLeast) return { title: `${base} · ${t('atLeastTitle', { time })}`, time: { text: t('atLeast', { time }) } }
         return { title: `${base} · ${t('sinceTitle', { time })}`, time: { text: time } }
       }
       if (row.kind === 'idle') return { title: base, time: undefined }
@@ -547,8 +562,8 @@ window.__ModuleLoader__.load({
       const archived = workspaces.archivedSessionIds
       const summary = useMemo(() => {
         const now = Date.now()
-        reconcileRunStarts(statuses, now)
-        return summarize(catalog, statuses, archived, now)
+        runClock.reconcile(statuses, now)
+        return summarize(catalog, statuses, archived)
       }, [catalog, statuses, archived])
       return {
         ...summary,
