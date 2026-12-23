@@ -12,9 +12,9 @@ const end = source.indexOf('    function useStatusSummary(')
 if (start === -1 || end === -1 || end < start) throw new Error('cannot locate the status helpers in client.js')
 const {
   summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel,
-  openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedRead,
+  openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedReadAt,
 } = new Function(
-  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedRead }`,
+  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedReadAt }`,
 )()
 
 const catalog = {
@@ -142,6 +142,9 @@ test('summarize dates a running row from the earliest running agent', () => {
   assert.equal(row('parent').kind, 'running', 'a running child makes the parent row running')
   assert.equal(row('parent').since, 900, 'the child start stands in for the parent')
   assert.equal(row('stopped').since, undefined)
+  const { runIds } = summarize(runningCatalog, live, [], run)
+  assert.deepEqual(runIds.sort(), ['kid', 'old', 'parent', 'solo'], 'each running row and its running children have their logs read')
+  assert.equal(summarize(runningCatalog, live, [], run).runIds.includes('stopped'), false, 'a row that is not running is not read')
 })
 
 test('summarize marks a run it did not watch begin as a lower bound', () => {
@@ -200,30 +203,70 @@ test('preferRunStart keeps newer watched evidence over a logged start', () => {
   assert.deepEqual(preferRunStart({ since: 50, atLeast: false }, 4), { since: 50, atLeast: false }, 'a watched start that began later wins')
   assert.deepEqual(preferRunStart({ since: undefined, atLeast: false }, 4), { since: 4, atLeast: false })
 })
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
 test('refreshLoggedStarts stores the open turn start of each running session', async () => {
   loggedStarts.set('stale', 1)
-  loggedRead.clear()
+  loggedReadAt.clear()
   const asked = []
   const session = {
     async page(request) {
-      asked.push(request.address.sessionId)
+      asked.push(request)
       return { ok: true, value: { records: [{ event: { type: 'turn/start', time: 777 } }] } }
     },
   }
   refreshLoggedStarts(['s1'], session)
-  await new Promise(resolve => setTimeout(resolve, 0))
-  assert.deepEqual(asked, ['s1'])
+  await settle()
+  assert.deepEqual(asked.map(request => request.address.sessionId), ['s1'])
   assert.equal(loggedStarts.get('s1'), 777)
   assert.equal(loggedStarts.has('stale'), false, 'sessions that stopped running are dropped')
+  assert.equal(loggedReadAt.has('stale'), false, 'a dropped session also drops its read record')
+  // A page aligned to one message stops before the turn/start of the turn it
+  // lands in, so the request has to be wide enough to cross a Turn start.
+  const [request] = asked
+  assert.ok(request.turnWindow.minTurns >= 1, 'the page must cross the open Turn start')
+  assert.ok(request.turnWindow.minMessages <= request.maxMessages, 'turnWindow cannot ask for more messages than the page holds')
 })
 
-test('refreshLoggedStarts ignores failures and closed turns', async () => {
+test('refreshLoggedStarts reuses a fresh read and re-asks once it goes stale', async () => {
   loggedStarts.clear()
-  loggedRead.clear()
-  const failing = { page: async () => ({ ok: false, error: { code: 'denied' } }) }
-  refreshLoggedStarts(['s2'], failing)
+  loggedReadAt.clear()
+  let calls = 0
+  const session = {
+    async page() {
+      calls += 1
+      return { ok: true, value: { records: [{ event: { type: 'turn/start', time: 900 } }] } }
+    },
+  }
+  refreshLoggedStarts(['s1'], session)
+  await settle()
+  refreshLoggedStarts(['s1'], session)
+  await settle()
+  assert.equal(calls, 1, 'a fresh read answers again without asking the Host')
+  loggedReadAt.set('s1', Date.now() - 60_000)
+  refreshLoggedStarts(['s1'], session)
+  await settle()
+  assert.equal(calls, 2, 'a stale read asks the Host again, since a Turn may have turned over')
+})
+
+test('refreshLoggedStarts leaves a failed read unrecorded so it can be retried', async () => {
+  loggedStarts.clear()
+  loggedReadAt.clear()
+  let calls = 0
+  const session = { page: async () => { calls += 1; return { ok: false, error: { code: 'denied' } } } }
+  refreshLoggedStarts(['s2'], session)
+  await settle()
+  refreshLoggedStarts(['s2'], session)
+  await settle()
+  assert.equal(calls, 2, 'a failure is not remembered as an answer')
+  assert.equal(loggedReadAt.has('s2'), false)
+})
+
+test('refreshLoggedStarts ignores closed turns', async () => {
+  loggedStarts.clear()
+  loggedReadAt.clear()
   const closed = { page: async () => ({ ok: true, value: { records: [{ event: { type: 'turn/start', time: 5 } }, { event: { type: 'turn/end', time: 9 } }] } }) }
   refreshLoggedStarts(['s3'], closed)
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await settle()
   assert.equal(loggedStarts.size, 0)
 })

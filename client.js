@@ -413,6 +413,7 @@ window.__ModuleLoader__.load({
       const archived = new Set(archivedIds)
       const counts = { all: 0, running: 0, pending: 0, unread: 0, fail: 0, idle: 0 }
       const rows = []
+      const runIds = new Set()
       for (const id of catalog.ids) {
         const row = catalog.byId[id]
         if (row.blank || archived.has(id) || row.origin === 'subagent' || row.origin === 'side') continue
@@ -435,10 +436,16 @@ window.__ModuleLoader__.load({
           since: timing.since, atLeast: timing.atLeast,
         })
         counts[kind] += 1
+        // Only a running row shows a run time, and a parent row runs when a
+        // child does, so both agents' starts are worth reading from their logs.
+        if (kind === 'running') {
+          runIds.add(id)
+          for (const child of childRuns) runIds.add(child.id)
+        }
       }
       counts.all = rows.length
       rows.sort((a, b) => b.updatedAt - a.updatedAt)
-      return { rows, counts }
+      return { rows, counts, runIds: [...runIds] }
     }
 
     /**
@@ -520,14 +527,20 @@ window.__ModuleLoader__.load({
     const loggedStarts = new Map()
     const loggedListeners = new Set()
     const loggedInFlight = new Set()
-    const loggedRead = new Set()
+    const loggedReadAt = new Map()
     let remoteSession
     // Ask for a page wide enough to cross a Turn start: a message-aligned page of
-    // one message stops before the turn/start event that precedes it.
+    // one message stops before the turn/start event that precedes it, and
+    // turnWindow's minimums may not exceed maxMessages.
     const pageRequest = () => ({
       maxMessages: 500,
       turnWindow: { minMessages: 50, minTurns: 2 },
     })
+    // A read is reused for a while, so toggling a view does not re-read, but a
+    // view opened later does, because a Turn may have turned over unwatched.
+    const readFreshMs = 15_000
+    // One retry covers a read that raced the Host becoming ready.
+    const retryDelay = 5_000
 
     function notifyLogged() {
       for (const listener of [...loggedListeners]) listener()
@@ -561,27 +574,36 @@ window.__ModuleLoader__.load({
       return timing
     }
 
-    // One page per running Session per view: the answer only changes when a new
-    // turn begins, which is a moment this plugin sees as a status transition.
+    // Read each running Session's open turn start once and reuse it while it is
+    // fresh; a read that learned something re-renders the views, a failed one is
+    // left unrecorded so the retry can ask again.
     function refreshLoggedStarts(ids, session = remoteSession) {
       if (typeof session?.page !== 'function') return
       const wanted = new Set(ids)
       for (const id of [...loggedStarts.keys()]) if (!wanted.has(id)) loggedStarts.delete(id)
-      for (const id of [...loggedRead]) if (!wanted.has(id)) loggedRead.delete(id)
+      for (const id of [...loggedReadAt.keys()]) if (!wanted.has(id)) loggedReadAt.delete(id)
+      const now = Date.now()
       for (const id of wanted) {
-        if (loggedRead.has(id) || loggedInFlight.has(id)) continue
+        if (loggedInFlight.has(id)) continue
+        const readAt = loggedReadAt.get(id)
+        if (readAt !== undefined && now - readAt < readFreshMs) continue
         loggedInFlight.add(id)
         const request = { address: { kind: 'session', sessionId: id }, ...pageRequest() }
+        let learned = false
         Promise.resolve(session.page(request, new AbortController().signal))
           .then(result => {
             if (result?.ok !== true) return
-            loggedRead.add(id)
+            loggedReadAt.set(id, Date.now())
             const start = openTurnStart(result.value?.records)
-            if (start === undefined) return
+            if (start === undefined || loggedStarts.get(id) === start) return
             loggedStarts.set(id, start)
+            learned = true
           })
           .catch(() => {})
-          .finally(() => { loggedInFlight.delete(id); notifyLogged() })
+          .finally(() => {
+            loggedInFlight.delete(id)
+            if (learned) notifyLogged()
+          })
       }
     }
 
@@ -639,9 +661,8 @@ window.__ModuleLoader__.load({
         runClock.reconcile(statuses, now)
         return summarize(catalog, statuses, archived)
       }, [catalog, statuses, archived, loggedRevision])
-      const runningKey = summary.rows
-        .filter(row => row.kind === 'running')
-        .map(row => row.id)
+      const runningKey = summary.runIds
+        .slice()
         .sort()
         .join(',')
       useEffect(() => {
@@ -649,12 +670,14 @@ window.__ModuleLoader__.load({
         loggedListeners.add(listener)
         return () => { loggedListeners.delete(listener) }
       }, [])
-      // Ask the Host for the running Sessions' open turn starts, and ask again
-      // once in a while so a turn that began under this view is picked up.
+      // Ask the Host for the running Sessions' open turn starts. The answer is
+      // cached, so only a Session that just started running, or one whose page
+      // failed to load, is asked again.
       useEffect(() => {
-        if (runningKey === '') return undefined
-        refreshLoggedStarts(runningKey.split(','))
-        return undefined
+        const ids = runningKey === '' ? [] : runningKey.split(',')
+        refreshLoggedStarts(ids)
+        const timer = setTimeout(() => refreshLoggedStarts(ids), retryDelay)
+        return () => clearTimeout(timer)
       }, [runningKey])
       return {
         ...summary,
@@ -731,7 +754,6 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'remote', 'remote.session', 'uiWorkspace'],
       apply(ctx) {
-        remoteSession = ctx.remote?.session
         ctx.effect(() => {
           remoteSession = ctx.remote?.session
           return () => { remoteSession = undefined }
