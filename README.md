@@ -10,7 +10,7 @@ Each top-level conversation counts once. Pending interaction takes priority over
 
 Running rows show how long the run has been going and tick once per second; pending, unread, and failed rows show how long ago the conversation last received a message; idle rows stay bare.
 
-DSH does not store when a run began, so the plugin times a run from the moment it watches that run start. A run that was already going when the view opened is marked **≥ 5m**: the number is how long the plugin has been watching that run, a floor rather than a guess at its real start. The next run in that conversation is timed exactly.
+The start of a run comes from the session's own history: the plugin asks the Host for the newest page of a running session and reads the open turn's `turn/start` time, the same timestamp the chat's **Deep diving for …** counter shows. That survives a page reload and matches the conversation view. When that read is unavailable, the plugin falls back to the moment it watched the run begin, and a run that was already going at that point is marked **≥ 5m** — a floor rather than a guess at its real start.
 
 ## Install
 

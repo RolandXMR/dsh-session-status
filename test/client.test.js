@@ -12,8 +12,9 @@ const end = source.indexOf('    function useStatusSummary(')
 if (start === -1 || end === -1 || end < start) throw new Error('cannot locate the status helpers in client.js')
 const {
   summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel,
+  openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts,
 } = new Function(
-  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel }`,
+  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts }`,
 )()
 
 const catalog = {
@@ -181,4 +182,46 @@ test('rowLabel times running rows and leaves idle rows bare', () => {
   assert.equal(pending.time.text, 'agoMinutes(2)')
   assert.equal(pending.title, 'P · pending · lastTitle(agoMinutes(2))')
   assert.equal(rowLabel({ kind: 'idle', title: 'I', updatedAt: 0 }, 6_000, t).time, undefined)
+})
+test('openTurnStart reads the turn that is still open', () => {
+  const page = (...events) => events.map(([type, time]) => ({ event: { type, time } }))
+  assert.equal(
+    openTurnStart(page(['turn/start', 10], ['step/start', 11], ['turn/end', 12], ['turn/start', 20], ['step/start', 21])),
+    20,
+    'the newest turn has no end yet',
+  )
+  assert.equal(openTurnStart(page(['turn/start', 10], ['turn/end', 12])), undefined, 'a closed turn is not the running one')
+  assert.equal(openTurnStart([]), undefined)
+})
+
+test('preferRunStart keeps newer watched evidence over a logged start', () => {
+  assert.deepEqual(preferRunStart({ since: 50, atLeast: false }, undefined), { since: 50, atLeast: false })
+  assert.deepEqual(preferRunStart({ since: 10, atLeast: true }, 4), { since: 4, atLeast: false }, 'a logged start replaces the mount-time floor')
+  assert.deepEqual(preferRunStart({ since: 50, atLeast: false }, 4), { since: 50, atLeast: false }, 'a watched start that began later wins')
+  assert.deepEqual(preferRunStart({ since: undefined, atLeast: false }, 4), { since: 4, atLeast: false })
+})
+test('refreshLoggedStarts stores the open turn start of each running session', async () => {
+  loggedStarts.set('stale', 1)
+  const asked = []
+  const session = {
+    async page(request) {
+      asked.push(request.address.sessionId)
+      return { ok: true, value: { records: [{ event: { type: 'turn/start', time: 777 } }] } }
+    },
+  }
+  refreshLoggedStarts(['s1'], session)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(asked, ['s1'])
+  assert.equal(loggedStarts.get('s1'), 777)
+  assert.equal(loggedStarts.has('stale'), false, 'sessions that stopped running are dropped')
+})
+
+test('refreshLoggedStarts ignores failures and closed turns', async () => {
+  loggedStarts.clear()
+  const failing = { page: async () => ({ ok: false, error: { code: 'denied' } }) }
+  refreshLoggedStarts(['s2'], failing)
+  const closed = { page: async () => ({ ok: true, value: { records: [{ event: { type: 'turn/start', time: 5 } }, { event: { type: 'turn/end', time: 9 } }] } }) }
+  refreshLoggedStarts(['s3'], closed)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(loggedStarts.size, 0)
 })

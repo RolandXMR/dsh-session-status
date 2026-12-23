@@ -422,7 +422,9 @@ window.__ModuleLoader__.load({
           child => statuses.get(child.id)?.running ?? catalog.byId[child.id]?.running,
         )
         const running = (status?.running ?? row.running) || childRuns.length > 0
-        const timing = running ? clock.since(id, childRuns) : NO_RUN
+        const timing = running
+          ? preferRunStart(clock.since(id, childRuns), loggedStartOf(id, childRuns))
+          : NO_RUN
         const kind = status?.pendingInteraction ? 'pending'
           : running ? 'running'
           : status?.completionFailed ? 'fail'
@@ -512,6 +514,69 @@ window.__ModuleLoader__.load({
 
     const runClock = createRunClock()
 
+    // The Host remembers when each turn began, and the newest history page of a
+    // Session carries it, so a running Session's start can be read back instead
+    // of only guessed. That is the same value the chat's own run counter uses,
+    // which is why it survives a reload.
+    const loggedStarts = new Map()
+    const loggedListeners = new Set()
+    const loggedInFlight = new Set()
+    let remoteSession
+
+    function notifyLogged() {
+      for (const listener of [...loggedListeners]) listener()
+    }
+
+    // Pages are message-aligned, so the open turn appears as a start with no
+    // later end; a start followed by an end belongs to a finished turn.
+    function openTurnStart(records) {
+      let start
+      for (const record of records ?? []) {
+        const event = record?.event
+        if (event?.type === 'turn/start') start = event.time
+        else if (event?.type === 'turn/end') start = undefined
+      }
+      return start
+    }
+
+    function loggedStartOf(id, childRuns) {
+      const found = [loggedStarts.get(id), ...childRuns.map(child => loggedStarts.get(child.id))]
+        .filter(time => typeof time === 'number')
+      return found.length > 0 ? Math.min(...found) : undefined
+    }
+
+    // A watched start is newer evidence than a logged one, so it wins; a logged
+    // start beats the mount-time lower bound it replaces.
+    function preferRunStart(timing, logged) {
+      if (logged === undefined) return timing
+      if (timing.atLeast || timing.since === undefined || logged > timing.since) {
+        return { since: logged, atLeast: false }
+      }
+      return timing
+    }
+
+    function refreshLoggedStarts(ids, session = remoteSession) {
+      if (typeof session?.page !== 'function') return
+      const wanted = new Set(ids)
+      for (const id of [...loggedStarts.keys()]) if (!wanted.has(id)) loggedStarts.delete(id)
+      for (const id of wanted) {
+        if (loggedInFlight.has(id)) continue
+        loggedInFlight.add(id)
+        const request = { address: { kind: 'session', sessionId: id }, maxMessages: 1 }
+        Promise.resolve(session.page(request, new AbortController().signal))
+          .then(result => {
+            if (result?.ok !== true) return
+            const start = openTurnStart(result.value?.records)
+            if (start === undefined) return
+            if (loggedStarts.get(id) === start) return
+            loggedStarts.set(id, start)
+            notifyLogged()
+          })
+          .catch(() => {})
+          .finally(() => { loggedInFlight.delete(id) })
+      }
+    }
+
     function elapsedParts(ms) {
       const total = Math.max(0, Math.floor(ms / 1000))
       const totalMinutes = Math.floor(total / 60)
@@ -560,11 +625,31 @@ window.__ModuleLoader__.load({
       const statuses = useSessionStatus(snapshot => snapshot)
       const workspaces = useWorkspaces(snapshot => snapshot)
       const archived = workspaces.archivedSessionIds
+      const [loggedRevision, setLoggedRevision] = useState(0)
       const summary = useMemo(() => {
         const now = Date.now()
         runClock.reconcile(statuses, now)
         return summarize(catalog, statuses, archived)
-      }, [catalog, statuses, archived])
+      }, [catalog, statuses, archived, loggedRevision])
+      const runningKey = summary.rows
+        .filter(row => row.kind === 'running')
+        .map(row => row.id)
+        .sort()
+        .join(',')
+      useEffect(() => {
+        const listener = () => setLoggedRevision(value => value + 1)
+        loggedListeners.add(listener)
+        return () => { loggedListeners.delete(listener) }
+      }, [])
+      // Ask the Host for the running Sessions' open turn starts, and ask again
+      // once in a while so a turn that began under this view is picked up.
+      useEffect(() => {
+        if (runningKey === '') return undefined
+        const ids = runningKey.split(',')
+        refreshLoggedStarts(ids)
+        const timer = setInterval(() => refreshLoggedStarts(ids), 30000)
+        return () => clearInterval(timer)
+      }, [runningKey])
       return {
         ...summary,
         workspaces: workspaces.items,
@@ -638,8 +723,13 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'remote', 'uiWorkspace'],
       apply(ctx) {
+        remoteSession = ctx.remote?.session
+        ctx.effect(() => {
+          remoteSession = ctx.remote?.session
+          return () => { remoteSession = undefined }
+        }, 'session-status: host session remote')
         ctx.effect(() => ctx.locale.register(namespace, messages), 'session-status: translations')
         const t = ctx.locale.bind(namespace)
 
