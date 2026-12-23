@@ -723,7 +723,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'remote', 'remote.session', 'uiWorkspace'],
       apply(ctx) {
         remoteSession = ctx.remote?.session
         ctx.effect(() => {
