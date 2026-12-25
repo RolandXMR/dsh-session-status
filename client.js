@@ -450,7 +450,7 @@ window.__ModuleLoader__.load({
         const selfRunning = status?.running ?? row.running
         const running = selfRunning || childRuns.length > 0
         const timing = running
-          ? preferRunStart(clock.since(id, childRuns), loggedStartOf(id, childRuns))
+          ? preferRunStart(clock.since(id, childRuns), loggedStartOf(id, childRuns, selfRunning))
           : NO_RUN
         const kind = status?.pendingInteraction ? 'pending'
           : running ? 'running'
@@ -513,10 +513,11 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * DSH never reports when a run began: the status snapshot carries a boolean
-     * only, so a start is known just when this plugin watched the run begin.
-     * Runs already going when the view first subscribed keep that moment as a
-     * lower bound and are labelled as such instead of inventing a start.
+     * The status snapshot carries a run boolean only, so this clock knows a
+     * start just when it watched the run begin (summarize prefers an open
+     * turn's logged start on top of it). Runs already going when the view first
+     * subscribed keep that moment as a lower bound and are labelled as such
+     * instead of inventing a start.
      */
     const NO_RUN = { since: undefined, atLeast: false }
 
@@ -588,8 +589,13 @@ window.__ModuleLoader__.load({
       return start
     }
 
-    function loggedStartOf(id, childRuns) {
-      const found = [loggedStarts.get(id), ...childRuns.map(child => loggedStarts.get(child.id))]
+    function loggedStartOf(id, childRuns, selfRunning) {
+      // A row's own logged start only counts while its own agent runs; a parent
+      // running through a subagent must not inherit its own finished turn's start.
+      const found = [
+        ...(selfRunning ? [loggedStarts.get(id)] : []),
+        ...childRuns.map(child => loggedStarts.get(child.id)),
+      ]
         .filter(time => typeof time === 'number')
       return found.length > 0 ? Math.min(...found) : undefined
     }
@@ -620,7 +626,8 @@ window.__ModuleLoader__.load({
         loggedInFlight.add(id)
         const request = { address: { kind: 'session', sessionId: id }, ...pageRequest() }
         let learned = false
-        Promise.resolve(session.page(request, new AbortController().signal))
+        Promise.resolve()
+          .then(() => session.page(request, new AbortController().signal))
           .then(result => {
             if (result?.ok !== true) return
             loggedReadAt.set(id, Date.now())
@@ -805,8 +812,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // Only a running row needs the clock, and only once per second, so idle
-    // views stay still.
+    // Running rows need the clock for their elapsed time and the other
+    // timed rows for their "ago" label, once per second; idle views stay still.
     function useNow(active) {
       const [now, setNow] = useState(() => Date.now())
       useEffect(() => {
@@ -907,7 +914,7 @@ window.__ModuleLoader__.load({
           const [filter, setFilter] = useState('running')
           const [limit, setLimit] = useState(pageSize)
           const matches = filter === 'all' ? rows : rows.filter(row => row.kind === filter)
-          const now = useNow(rows.some(row => row.kind === 'running'))
+          const now = useNow(rows.some(row => row.kind !== 'idle'))
 
           return h('div', { className: 'dss dss-panel' },
             h('style', null, styles),
@@ -952,7 +959,7 @@ window.__ModuleLoader__.load({
             () => groupRows(filter === 'all' ? rows : rows.filter(row => row.kind === filter), workspaces, pinned),
             [rows, filter, workspaces, pinned],
           )
-          const now = useNow(rows.some(row => row.kind === 'running'))
+          const now = useNow(rows.some(row => row.kind !== 'idle'))
 
           const renderRow = row => {
             const label = rowLabel(row, now, t)

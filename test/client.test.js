@@ -157,6 +157,24 @@ test('summarize marks a run it did not watch begin as a lower bound', () => {
   assert.equal(row.atLeast, true)
 })
 
+test('summarize dates a parent running through a subagent by the child, not its own finished turn', () => {
+  const run = createRunClock()
+  run.reconcile(new Map(), 0)
+  const live = new Map([['parent', { running: false }], ['kid', { running: true }]])
+  run.reconcile(live, 1_000)
+  loggedStarts.clear()
+  loggedStarts.set('parent', 100)
+  loggedStarts.set('kid', 900)
+  try {
+    const row = summarize(runningCatalog, live, [], run).rows.find(candidate => candidate.id === 'parent')
+    assert.equal(row.kind, 'running')
+    assert.equal(row.since, 900, 'the parent\'s own logged start belongs to its finished turn')
+    assert.equal(row.atLeast, false)
+  } finally {
+    loggedStarts.clear()
+  }
+})
+
 test('elapsed and ago labels pick the largest whole unit', () => {
   assert.deepEqual(elapsedParts(0), { days: 0, hours: 0, minutes: 0, seconds: 0 })
   assert.deepEqual(elapsedParts(125_900), { days: 0, hours: 0, minutes: 2, seconds: 5 })
@@ -364,4 +382,21 @@ test('refreshLoggedStarts ignores closed turns', async () => {
   refreshLoggedStarts(['s3'], closed)
   await settle()
   assert.equal(loggedStarts.size, 0)
+})
+
+test('refreshLoggedStarts recovers when the page call throws synchronously', async () => {
+  loggedStarts.clear()
+  loggedReadAt.clear()
+  let calls = 0
+  const throwing = {
+    page() {
+      calls += 1
+      throw new Error('host not ready')
+    },
+  }
+  refreshLoggedStarts(['s4'], throwing)
+  await settle()
+  refreshLoggedStarts(['s4'], throwing)
+  await settle()
+  assert.equal(calls, 2, 'a synchronous failure must not leave the session marked in flight')
 })
