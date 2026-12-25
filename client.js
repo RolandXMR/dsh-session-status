@@ -121,6 +121,20 @@ window.__ModuleLoader__.load({
         white-space: nowrap;
         text-overflow: ellipsis;
       }
+      .dss-title { line-height: 20px; }
+      .dss-row-text {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .dss-model {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--dsw-alias-label-tertiary);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       .dss-count {
         padding: 1px 2px;
         border-radius: 5px;
@@ -135,6 +149,7 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-label-tertiary);
         font-size: 11px;
         font-variant-numeric: tabular-nums;
+        line-height: 20px;
         white-space: nowrap;
       }
       .dss-time[data-kind="running"] {
@@ -361,8 +376,18 @@ window.__ModuleLoader__.load({
       }
       .dss-sidebar .dss-row-icon {
         display: inline-flex;
+        align-items: center;
         justify-content: center;
         width: 16px;
+        height: 20px;
+      }
+      .dss .dss-sidebar-row:has(.dss-model) {
+        align-items: flex-start;
+        padding-block: 4px;
+      }
+      .dss-sidebar .dss-model {
+        font-size: 11px;
+        line-height: 15px;
       }
       .dss-group .dss-list { padding-block: 2px; }
       .dss-group .dss-more { margin-inline-start: 26px; }
@@ -409,7 +434,7 @@ window.__ModuleLoader__.load({
       }, h('path', { d: path }))
     }
 
-    function summarize(catalog, statuses, archivedIds, clock = runClock) {
+    function summarize(catalog, statuses, archivedIds, clock = runClock, names) {
       const archived = new Set(archivedIds)
       const counts = { all: 0, running: 0, pending: 0, unread: 0, fail: 0, idle: 0 }
       const rows = []
@@ -422,7 +447,8 @@ window.__ModuleLoader__.load({
         const childRuns = (children ?? []).filter(
           child => statuses.get(child.id)?.running ?? catalog.byId[child.id]?.running,
         )
-        const running = (status?.running ?? row.running) || childRuns.length > 0
+        const selfRunning = status?.running ?? row.running
+        const running = selfRunning || childRuns.length > 0
         const timing = running
           ? preferRunStart(clock.since(id, childRuns), loggedStartOf(id, childRuns))
           : NO_RUN
@@ -431,9 +457,13 @@ window.__ModuleLoader__.load({
           : status?.completionFailed ? 'fail'
           : status?.completionUnread ? 'unread'
           : 'idle'
+        const model = kind === 'running'
+          ? runningModelName(catalog, id, childRuns, selfRunning, names)
+          : undefined
         rows.push({
           id, kind, title: row.displayTitle, updatedAt: row.updatedAt,
           since: timing.since, atLeast: timing.atLeast,
+          ...(model === undefined ? {} : { model }),
         })
         counts[kind] += 1
         // Only a running row shows a run time, and a parent row runs when a
@@ -636,7 +666,7 @@ window.__ModuleLoader__.load({
     }
 
     function rowLabel(row, now, t) {
-      const base = `${row.title} · ${t(row.kind)}`
+      const base = `${row.title}${row.model ? ` · ${row.model}` : ''} · ${t(row.kind)}`
       // A run whose start nobody watched shows only what is certain: it has been
       // going at least as long as this view has been watching it.
       if (row.kind === 'running') {
@@ -650,17 +680,94 @@ window.__ModuleLoader__.load({
       return { title: `${base} · ${t('lastTitle', { time })}`, time: { text: time } }
     }
 
+    // DSH's session summaries carry the durable model-selection projection:
+    // lastUsed is the model the active step runs with, while next is a switch
+    // waiting for the following request. The model catalog supplies the same
+    // display names as the composer; the raw model id is a read-only fallback.
+    const modelListeners = new Set()
+    let modelNames = new Map()
+    let modelRemote
+    let modelRequest = 0
+    let modelLoading = false
+    let modelRefreshQueued = false
+
+    function modelSelectionOf(catalog, id) {
+      const projection = catalog?.projectionsBySession?.[id]?.values?.modelSelection
+        ?? catalog?.byId?.[id]?.projectionValues?.modelSelection
+      if (projection === null || typeof projection !== 'object') return undefined
+      const selection = projection.lastUsed ?? projection.next
+      if (selection === null || typeof selection !== 'object') return undefined
+      if (typeof selection.provider !== 'string' || typeof selection.model !== 'string' || selection.model === '') return undefined
+      return selection
+    }
+
+    function modelNameMap(catalogValue) {
+      const names = new Map()
+      for (const group of catalogValue?.groups ?? []) {
+        if (typeof group?.id !== 'string') continue
+        for (const model of group.models ?? []) {
+          if (typeof model?.id !== 'string' || typeof model?.name !== 'string' || model.name === '') continue
+          names.set(JSON.stringify([group.id, model.id]), model.name)
+        }
+      }
+      return names
+    }
+
+    function runningModelName(catalog, id, childRuns, selfRunning, names) {
+      // A row's own agent leads when it is running; a direct subagent supplies
+      // the model when the row runs only through that child, or while the
+      // parent's own projection has not landed yet.
+      const agents = selfRunning ? [id, ...childRuns.map(child => child.id)] : childRuns.map(child => child.id)
+      for (const agentId of agents) {
+        const selection = modelSelectionOf(catalog, agentId)
+        if (selection === undefined) continue
+        return names?.get(JSON.stringify([selection.provider, selection.model])) ?? selection.model
+      }
+      return undefined
+    }
+
+    function notifyModels() {
+      for (const listener of [...modelListeners]) listener()
+    }
+
+    function refreshModelNames(remote = modelRemote) {
+      if (typeof remote?.models?.catalog !== 'function') return
+      if (modelLoading) {
+        modelRefreshQueued = true
+        return
+      }
+      modelLoading = true
+      const request = ++modelRequest
+      Promise.resolve()
+        .then(() => remote.models.catalog())
+        .then(result => {
+          if (request !== modelRequest || result?.ok !== true) return
+          modelNames = modelNameMap(result.value)
+          notifyModels()
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (request !== modelRequest) return
+          modelLoading = false
+          if (modelRefreshQueued) {
+            modelRefreshQueued = false
+            refreshModelNames(modelRemote)
+          }
+        })
+    }
+
     function useStatusSummary({ useSessions, useSessionStatus, useWorkspaces }) {
       const catalog = useSessions(snapshot => snapshot)
       const statuses = useSessionStatus(snapshot => snapshot)
       const workspaces = useWorkspaces(snapshot => snapshot)
       const archived = workspaces.archivedSessionIds
       const [loggedRevision, setLoggedRevision] = useState(0)
+      const [names, setNames] = useState(modelNames)
       const summary = useMemo(() => {
         const now = Date.now()
         runClock.reconcile(statuses, now)
-        return summarize(catalog, statuses, archived)
-      }, [catalog, statuses, archived, loggedRevision])
+        return summarize(catalog, statuses, archived, runClock, names)
+      }, [catalog, statuses, archived, loggedRevision, names])
       const runningKey = summary.runIds
         .slice()
         .sort()
@@ -670,14 +777,25 @@ window.__ModuleLoader__.load({
         loggedListeners.add(listener)
         return () => { loggedListeners.delete(listener) }
       }, [])
+      useEffect(() => {
+        const listener = () => setNames(modelNames)
+        modelListeners.add(listener)
+        // Cover a catalog that landed between this render and the subscription.
+        setNames(current => current === modelNames ? current : modelNames)
+        return () => { modelListeners.delete(listener) }
+      }, [])
       // Ask the Host for the running Sessions' open turn starts. The answer is
       // cached, so only a Session that just started running, or one whose page
       // failed to load, is asked again.
       useEffect(() => {
         const ids = runningKey === '' ? [] : runningKey.split(',')
+        if (runningKey !== '' && modelNames.size === 0 && !modelLoading) refreshModelNames()
         refreshLoggedStarts(ids)
         const timer = setTimeout(() => refreshLoggedStarts(ids), retryDelay)
-        return () => clearTimeout(timer)
+        const modelTimer = setTimeout(() => {
+          if (modelNames.size === 0 && !modelLoading) refreshModelNames()
+        }, retryDelay)
+        return () => { clearTimeout(timer); clearTimeout(modelTimer) }
       }, [runningKey])
       return {
         ...summary,
@@ -759,6 +877,29 @@ window.__ModuleLoader__.load({
           return () => { remoteSession = undefined }
         }, 'session-status: host session remote')
         ctx.effect(() => ctx.locale.register(namespace, messages), 'session-status: translations')
+        ctx.inject(['remote.models'], scope => {
+          scope.effect(() => {
+            modelRemote = scope.remote
+            refreshModelNames(scope.remote)
+            const events = [
+              'llm/adapters-updated', 'llm/models-updated', 'settings/document-updated',
+              'credentials/record-updated', 'credentials/reference-updated',
+            ]
+            let disposers = []
+            try {
+              disposers = events.map(event => scope.remote.$on(event, () => refreshModelNames(scope.remote)))
+            } catch {}
+            const stopReset = scope.on?.('connection/reset', () => refreshModelNames(scope.remote))
+            return () => {
+              modelRemote = undefined
+              modelRequest += 1
+              modelLoading = false
+              modelRefreshQueued = false
+              for (const stop of disposers) if (typeof stop === 'function') stop()
+              if (typeof stopReset === 'function') stopReset()
+            }
+          }, 'session-status: model names')
+        })
         const t = ctx.locale.bind(namespace)
 
         function StatusSection({ sessionId, dismissOverlay, ...hooks }) {
@@ -784,7 +925,9 @@ window.__ModuleLoader__.load({
                     onClick: () => { ctx.uiWorkspace.openSession(row.id); dismissOverlay() },
                   },
                   h('span', { className: 'dss-row-icon', 'data-row-part': 'icon' }, h(Icon, { kind: row.kind })),
-                  h('span', { className: 'dss-title', 'data-row-part': 'content' }, row.title),
+                  h('span', { className: 'dss-row-text', 'data-row-part': 'lines' },
+                    h('span', { className: 'dss-title', 'data-row-part': 'content' }, row.title),
+                    row.model && h('span', { className: 'dss-model', 'data-row-part': 'detail' }, row.model)),
                   label.time && h('span', {
                     className: 'dss-time', 'data-kind': row.kind,
                   }, label.time.text)))
@@ -821,7 +964,9 @@ window.__ModuleLoader__.load({
                 onClick: () => ctx.uiWorkspace.openSession(row.id),
               },
               h('span', { className: 'dss-row-icon' }, h(Icon, { kind: row.kind, size: 14 })),
-              h('span', { className: 'dss-title' }, row.title),
+              h('span', { className: 'dss-row-text' },
+                h('span', { className: 'dss-title' }, row.title),
+                row.model && h('span', { className: 'dss-model' }, row.model)),
               label.time && h('span', { className: 'dss-time', 'data-kind': row.kind }, label.time.text)))
           }
 

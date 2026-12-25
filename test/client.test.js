@@ -13,8 +13,9 @@ if (start === -1 || end === -1 || end < start) throw new Error('cannot locate th
 const {
   summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel,
   openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedReadAt,
+  modelNameMap,
 } = new Function(
-  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedReadAt }`,
+  `${source.slice(start, end)}; return { summarize, groupRows, createRunClock, elapsedParts, formatElapsed, formatAgo, rowLabel, openTurnStart, preferRunStart, refreshLoggedStarts, loggedStarts, loggedReadAt, modelNameMap }`,
 )()
 
 const catalog = {
@@ -185,6 +186,100 @@ test('rowLabel times running rows and leaves idle rows bare', () => {
   assert.equal(pending.time.text, 'agoMinutes(2)')
   assert.equal(pending.title, 'P · pending · lastTitle(agoMinutes(2))')
   assert.equal(rowLabel({ kind: 'idle', title: 'I', updatedAt: 0 }, 6_000, t).time, undefined)
+})
+
+test('rowLabel includes the running model in the accessible title', () => {
+  const t = (key, vars) => (vars ? `${key}(${Object.values(vars).join(',')})` : key)
+  const running = rowLabel({
+    kind: 'running', title: 'R', model: 'DeepSeek-V4.1 Flash', updatedAt: 0, since: 1_000,
+  }, 6_000, t)
+  assert.equal(running.title, 'R · DeepSeek-V4.1 Flash · running · sinceTitle(elapsedSeconds(5))')
+})
+
+test('modelNameMap indexes provider model routes by their catalog name', () => {
+  const names = modelNameMap({ groups: [
+    { id: 'deepseek-account', models: [{ id: 'flash', name: 'DeepSeek-V4.1 Flash' }, { id: 'missing-name' }] },
+    { id: 'other', models: [{ id: 'leader', name: 'Leader' }] },
+  ] })
+  assert.equal(names.get(JSON.stringify(['deepseek-account', 'flash'])), 'DeepSeek-V4.1 Flash')
+  assert.equal(names.get(JSON.stringify(['other', 'leader'])), 'Leader')
+  assert.equal(names.has(JSON.stringify(['deepseek-account', 'missing-name'])), false)
+})
+
+test('summarize shows the model in use on running rows and falls back to its id', () => {
+  const catalog = {
+    phase: 'ready',
+    ids: ['live', 'orphan', 'idle'],
+    byId: {
+      live: {
+        id: 'live', updatedAt: 300, displayTitle: 'Live',
+        projectionValues: {
+          modelSelection: {
+            lastUsed: { provider: 'deepseek-account', model: 'flash' },
+            next: { provider: 'deepseek-account', model: 'other' },
+          },
+        },
+      },
+      orphan: { id: 'orphan', updatedAt: 200, displayTitle: 'Orphan' },
+      idle: {
+        id: 'idle', updatedAt: 100, displayTitle: 'Idle',
+        projectionValues: { modelSelection: { lastUsed: { provider: 'deepseek-account', model: 'flash' }, next: null } },
+      },
+    },
+    projectionsBySession: {},
+  }
+  const live = new Map([['live', { running: true }], ['idle', {}]])
+  const clock = createRunClock()
+  clock.reconcile(new Map(), 0)
+  clock.reconcile(live, 1_000)
+  const names = modelNameMap({ groups: [
+    { id: 'deepseek-account', models: [{ id: 'flash', name: 'DeepSeek-V4.1 Flash' }, { id: 'other', name: 'Other' }] },
+  ] })
+  const row = summarize(catalog, live, [], clock, names).rows.find(candidate => candidate.id === 'live')
+  assert.equal(row.model, 'DeepSeek-V4.1 Flash', 'the model of the last request wins over a next-step switch')
+  assert.equal(summarize(catalog, live, [], clock).rows.find(candidate => candidate.id === 'live').model, 'flash')
+  assert.equal(summarize(catalog, live, [], clock, names).rows.find(candidate => candidate.id === 'orphan').model, undefined)
+  assert.equal(summarize(catalog, live, [], clock, names).rows.find(candidate => candidate.id === 'idle').model, undefined)
+})
+
+test('summarize takes a running subagent model when the parent runs only through that child', () => {
+  const catalog = {
+    phase: 'ready',
+    ids: ['parent'],
+    byId: { parent: { id: 'parent', updatedAt: 100, displayTitle: 'Parent' } },
+    projectionsBySession: {
+      parent: { values: { subagentCatalog: [{ id: 'child-a' }, { id: 'child-b' }] } },
+      'child-a': { values: { modelSelection: { lastUsed: { provider: 'other', model: 'child-a-model' }, next: null } } },
+      'child-b': { values: { modelSelection: { lastUsed: { provider: 'other', model: 'child-b-model' }, next: null } } },
+    },
+  }
+  const names = modelNameMap({ groups: [
+    { id: 'other', models: [
+      { id: 'child-a-model', name: 'Child A Model' },
+      { id: 'child-b-model', name: 'Child B Model' },
+      { id: 'parent-model', name: 'Parent Model' },
+    ] },
+  ] })
+  const childOnly = new Map([['parent', { running: false }], ['child-a', { running: true }]])
+  const clock = createRunClock()
+  clock.reconcile(new Map(), 0)
+  clock.reconcile(childOnly, 1_000)
+  assert.equal(summarize(catalog, childOnly, [], clock, names).rows[0].model, 'Child A Model')
+
+  const parentAlsoRuns = {
+    ...catalog,
+    projectionsBySession: {
+      ...catalog.projectionsBySession,
+      parent: {
+        values: {
+          ...catalog.projectionsBySession.parent.values,
+          modelSelection: { lastUsed: { provider: 'other', model: 'parent-model' }, next: null },
+        },
+      },
+    },
+  }
+  const both = new Map([['parent', { running: true }], ['child-a', { running: true }]])
+  assert.equal(summarize(parentAlsoRuns, both, [], clock, names).rows[0].model, 'Parent Model')
 })
 test('openTurnStart reads the turn that is still open', () => {
   const page = (...events) => events.map(([type, time]) => ({ event: { type, time } }))
